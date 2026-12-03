@@ -64,8 +64,10 @@ def tts(text, voice, out, speed=None):
 
 
 def legal_frames_up(seconds):
+    # h3 refuses a reference voice under 2 s: 56 frames (2.33 s) is the shortest legal take that clears it,
+    # so a short line is padded with silence instead of failing
     n = math.ceil(seconds * FPS)
-    return 5 + max(1, math.ceil((n - 5) / 17)) * 17
+    return max(56, 5 + max(1, math.ceil((n - 5) / 17)) * 17)
 
 
 def face_box(path, width, height):
