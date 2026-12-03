@@ -124,24 +124,64 @@ def generation_env(st):
     return env
 
 
-def run_seed(st, seed, turbo, knobs):
-    tag = f"take_s{seed}" + ("" if turbo else "_base")
+# pi-H3 1.5 DWD (Lakonik/pi-H3 on the pruned FL2VA, tools/pih3.sh): the DiT runs 2 or 4 steps and the pixels come
+# from the adapter's DWD head instead of the video VAE. Six-scenario sweep (outputs/pih3/sweep, seed 42, 384x512 and
+# 480x640, 158-277 frames, real and felt-doll faces): 2 steps is 35-40% faster than turbo 3 steps in every one
+# (e.g. 36 s vs 60 s), opens the mouth wider (aperture 0.091-0.33 vs 0.069-0.25; turbo under-articulated the 11.5 s
+# lion take at 0.069), keeps the framing where turbo pushed in on a face close-up, and took 9 of 12 first places from
+# the Inkling/occamy judges. The exception is a take pinned at BOTH ends: both judges preferred turbo, the pi head
+# moving more against two fixed frames. So "auto" = pi2 with one reference, turbo with first + last.
+PI_BUNDLES = {"pi2": ("./MiniMax-H3-pi15-dwd2", "pi_h3_1_5_2step_dwd_adapter", "2"),
+              "pi4": ("./MiniMax-H3-pi15-dwd4", "pi_h3_1_5_4step_dwd_adapter", "4")}
+PI_ADAPTERS = os.path.expanduser("~/models/loras/h3/pi-h3-1.5")
+
+
+def pick_engine(st, requested):
+    if requested != "auto":
+        return requested
+    return "turbo" if len(st["references"]) > 1 else "pi2"
+
+
+def turbo_dir(st):
+    """Ordered references make h3 inventory <bundle>/Ref2VA/transformer even though FLAT2V forces the FL2VA
+    weights. When that half of the bundle is not there (it lives on the external 2T drive), use
+    MiniMax-H3-turbo-flat, whose Ref2VA is a link to the same FL2VA."""
+    d = st["turbo_dir"]
+    if not os.path.exists(os.path.join(H3_DIR, d, "Ref2VA/transformer/model.safetensors.index.json")):
+        flat = "./MiniMax-H3-turbo-flat"
+        if os.path.exists(os.path.join(H3_DIR, flat, "Ref2VA/transformer/model.safetensors.index.json")):
+            return flat
+    return d
+
+
+def run_seed(st, seed, turbo, knobs, engine="turbo"):
+    pi = engine in PI_BUNDLES
+    tag = f"take_s{seed}" + ("" if turbo else "_base") + (f"_{engine}" if pi else "")
     out = os.path.join(st["workdir"], tag + ".mp4")
     if os.path.exists(out):
         print(f"  seed {seed}: already generated"); return out
     env = generation_env(st)
-    cmd = [H3, "-d", st["turbo_dir"] if turbo else st["model_dir"],
-           "-p", st["prompt"]]
+    if pi:
+        bundle, adapter, steps = PI_BUNDLES[engine]
+        env["PIH3_STEPS"] = steps
+        env["PIH3_BUNDLE"] = bundle
+        env["PIH3_ADAPTER"] = os.path.join(PI_ADAPTERS, adapter, "diffusion_pytorch_model.safetensors")
+        cmd = [os.path.join(H3_DIR, "tools/pih3.sh"), os.path.abspath(out), "-p", st["prompt"]]
+    else:
+        cmd = [H3, "-d", turbo_dir(st) if turbo else st["model_dir"],
+               "-p", st["prompt"]]
     for r in st["references"]:
         cmd += ["--ref-image", os.path.abspath(r)]
     cmd += ["--ref-audio", os.path.abspath(st["voice_fitted"]),
             "--width", str(st["width"]), "--height", str(st["height"]),
-            "--frames", str(st["frames"]),
-            "--steps", str(st["steps"]),
-            "--seed", str(seed), "--use-int8-row-fc2"]
+            "--frames", str(st["frames"])]
+    if not pi:
+        cmd += ["--steps", str(st["steps"])]
+    cmd += ["--seed", str(seed), "--use-int8-row-fc2"]
     if knobs: cmd += knobs.split()
-    cmd += ["-o", os.path.abspath(out)]
-    print(f"  seed {seed}: generating ...", flush=True)
+    if not pi:
+        cmd += ["-o", os.path.abspath(out)]
+    print(f"  seed {seed}: generating ({engine}) ...", flush=True)
     r = subprocess.run(cmd, cwd=H3_DIR, env=env, capture_output=True, text=True)
     if r.returncode != 0:
         print(r.stderr[-1500:]); raise SystemExit(f"h3 failed on seed {seed}")
@@ -269,7 +309,7 @@ def run_resident(st, seeds, knobs):
     shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir, exist_ok=True)
     env = generation_env(st)
-    cmd = [H3, "-d", st["turbo_dir"] if st.get("turbo", True) else st["model_dir"]]
+    cmd = [H3, "-d", turbo_dir(st) if st.get("turbo", True) else st["model_dir"]]
     for r in st["references"]:
         cmd += ["--ref-image", os.path.abspath(r)]
     cmd += ["--ref-audio", os.path.abspath(st["voice_fitted"]),
@@ -320,12 +360,15 @@ def cmd_run(a):
               "without it, and a viewer called the result unnatural. It is off "
               "by default for that reason.", file=sys.stderr)
     st["turbo"] = not a.base
+    engine = "turbo" if a.base else pick_engine(st, a.engine)
+    if a.engine == "auto" and not a.base:
+        print(f"  engine: {engine} ({len(st['references'])} reference(s))")
     seeds = [int(x) for x in a.seeds.split(",")]
-    if len(seeds) > 1 and not a.no_resident:
+    if engine == "turbo" and len(seeds) > 1 and not a.no_resident:
         run_resident(st, seeds, a.knobs)
     else:
         for s in seeds:
-            run_seed(st, s, not a.base, a.knobs)
+            run_seed(st, s, not a.base, a.knobs, engine)
     save(a.workdir, st)
     print(f"next: {sys.argv[0]} {a.workdir} check")
 
@@ -435,6 +478,9 @@ def main():
     # 4 steps against 20: 93 s against 417 s, aperture 0.1124 against 0.1114 --
     # i.e. 4.5x for no measurable articulation, because everything turbo used
     # to wreck was in the audio branch and the audio branch is now an input.
+    r.add_argument("--engine", choices=("auto", "pi2", "pi4", "turbo"), default="auto",
+                   help="auto (default): pi-H3 2-step DWD with a first-frame reference only, turbo 3-step when the "
+                        "first and last frames are both pinned (see PI_BUNDLES)")
     r.add_argument("--no-resident", action="store_true",
                    help="one process per seed instead of one for all of them; "
                         "costs ~12 s a take in reloaded weights")

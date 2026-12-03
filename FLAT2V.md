@@ -223,6 +223,13 @@ that took longest to find:
 
 ## Knobs
 
+**Engine (`flat2v.py run --engine`, default `auto`).** `auto` runs pi-H3 1.5 2-step DWD (`tools/pih3.sh`, the video
+VAE replaced by the adapter's pixel head) when only frame 0 is pinned and turbo 3-step when the first and last frames
+both are. Six-scenario sweep in `outputs/pih3/sweep`: pi2 is 35-40% faster everywhere (36 s against 60 s on the
+doctor close-up), articulates more (turbo under-articulated the 11.5 s lion take at 0.069), keeps the framing where
+turbo pushed in on a face, and won 9 of 12 judge first places -- except the take pinned at both ends, where both
+judges preferred turbo. `--engine turbo|pi2|pi4` forces one; pi takes are written as `take_sN_pi2.mp4`.
+
 | Knob | Verdict |
 |---|---|
 | turbo, 3 steps | **Take it.** Articulation is flat from 2 to 5 steps (aperture 0.091–0.104, which is the seed spread), because the soundtrack is an input and both end frames are pinned. h3 refuses fewer than 2. |

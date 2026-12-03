@@ -211,7 +211,7 @@ def main():
     vf = [] if (ww, hh) == (am['width'], am['height']) else ['-vf', f"scale={am['width']}:{am['height']}:flags=lanczos"]
     cmd = ['ffmpeg', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{ww}x{hh}',
            '-r', str(am['fps']), '-i', '-', '-i', wav, *vf, '-c:v', 'libx264', '-crf', '16', '-pix_fmt', 'yuv420p',
-           '-c:a', 'aac', '-b:a', '192k', '-shortest', out]
+           '-c:a', 'aac', '-b:a', '192k', out]
     subprocess.run(cmd, input=rgb.tobytes(), check=True)
     print(f'DWD head: {nf} frames {ww}x{hh} from {T}x{H}x{Wd} Sol tokens, {nblocks} layers, '
           f'{t1 - t0:.1f}s on {dev}; mux {time.time() - t1:.1f}s -> {out}')
