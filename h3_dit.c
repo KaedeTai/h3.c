@@ -2804,6 +2804,48 @@ static int ensure_previous_velocities(h3_dit *dit, char *error,
     return 0;
 }
 
+/* pi-H3 DWD (Decoding Without a Decoder): H3_DWD_DUMP=PREFIX writes the last forward's final hidden states of the
+ * generated video rows (BF16, before the output AdaLN) to PREFIX.hidden and their geometry and time to
+ * PREFIX.json, for tools/pih3_dwd.py to turn into pixels with the adapter's DWD head. */
+static int dump_dwd_features(h3_dit *dit, const char *prefix, char *error,
+                             size_t error_size) {
+    size_t total = h3_gpu_tensor_elements(dit->hidden);
+    size_t start = (size_t)dit->video_target_start * HIDDEN;
+    size_t count = (size_t)dit->video_rows * HIDDEN;
+    if (start + count > total) {
+        fail(error, error_size, "DWD dump: video rows exceed the hidden state");
+        return 0;
+    }
+    uint16_t *values = malloc(total * sizeof(*values));
+    if (!values || !h3_gpu_tensor_read_bf16(dit->hidden, values, total)) {
+        free(values);
+        fail(error, error_size, "DWD dump: cannot read the final hidden state");
+        return 0;
+    }
+    char path[4096];
+    snprintf(path, sizeof(path), "%s.hidden", prefix);
+    FILE *file = fopen(path, "wb");
+    int ok = file && fwrite(values + start, sizeof(*values), count, file) == count;
+    if (file) fclose(file);
+    free(values);
+    snprintf(path, sizeof(path), "%s.json", prefix);
+    file = ok ? fopen(path, "w") : NULL;
+    if (file) {
+        int last = dit->sigmas.steps - 1;
+        fprintf(file, "{\"latent_t\": %d, \"latent_h\": %d, \"latent_w\": %d, "
+                "\"video_rows\": %u, \"hidden\": %u, \"time\": %.9g}\n",
+                dit->latent_t, dit->latent_h, dit->latent_w,
+                (unsigned)dit->video_rows, (unsigned)HIDDEN,
+                1.0 - (double)dit->sigmas.video[last]);
+        fclose(file);
+    }
+    if (!ok || !file) {
+        fail(error, error_size, "DWD dump: cannot write %s", path);
+        return 0;
+    }
+    return 1;
+}
+
 static int denoise_euler_gpu(h3_dit *dit, float *video_latent,
                              float *audio_latent, int reuse_interval,
                              h3_dit_progress progress, void *progress_opaque,
@@ -2962,6 +3004,8 @@ static int denoise_euler_gpu(h3_dit *dit, float *video_latent,
                      dit->audio_input, audio_offset, audio_rows, audio_count);
     if (!ok && (!error || !*error))
         fail(error, error_size, "cannot read GPU Euler latents");
+    if (ok && getenv("H3_DWD_DUMP") && *getenv("H3_DWD_DUMP"))
+        ok = dump_dwd_features(dit, getenv("H3_DWD_DUMP"), error, error_size);
     if (ok) ok = h3_dit_unpatchify_video(
                      video_rows, VIDEO_CHANNELS, dit->latent_t, dit->latent_h,
                      dit->latent_w, video_latent, h3_dit_video_elements(dit)) &&

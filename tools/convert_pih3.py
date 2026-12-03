@@ -9,7 +9,9 @@ multimodalart/MiniMax-H3-Pruned): its time embedder is the 1025 x 8 `adaln_t_tab
     here, in float before requantizing. diffusers' fused SwiGLU is [value; gate] where h3.c's mlp.fc1 is
     [gate; value], so fc1's B rows are swapped by halves;
   * full replacements of every block's adaln_proj.linear.weight [96768, 8], norm_out.{linear,norm} and the
-    video/audio output heads (the base biases of the block AdaLN are kept).
+    video/audio output heads (the base biases of the block AdaLN are kept unless the adapter has them); the DWD
+    adapters also replace the last blocks' out_proj / fc1 / fc2 and AdaLN biases outright. Their dwd_* head
+    is left for tools/pih3_dwd.py.
 
 Its sampler is plain flow Euler (pi-Flow DX policy with one grid point), video shift 12 / audio shift 3, entered on
 the base clock linspace(1, s / (N - 1 + s), N) with s = final_step_size_scale (0.5 for pi-H3 1.5) -- pass that to
@@ -48,8 +50,8 @@ def adapter_tensors(path):
 
     loras, overrides = {}, {}
     for k in head:
-        if k == "__metadata__":
-            continue
+        if k == "__metadata__" or k.startswith("dwd_"):
+            continue  # DWD head: run by tools/pih3_dwd.py, not by h3
         m = re.match(r"transformer_blocks\.(\d+)\.(.+)\.lora_A\.weight$", k)
         if m:
             block, module = m.groups()
@@ -62,9 +64,17 @@ def adapter_tensors(path):
             continue
         if ".lora_B." in k:
             continue
-        m = re.match(r"transformer_blocks\.(\d+)\.adaln_proj\.linear\.weight$", k)
+        m = re.match(r"transformer_blocks\.(\d+)\.adaln_proj\.linear\.(weight|bias)$", k)
         if m:
-            overrides[f"blocks.{m.group(1)}.adaln_proj.linear.weight"] = get(k)
+            overrides[f"blocks.{m.group(1)}.adaln_proj.linear.{m.group(2)}"] = get(k)
+            continue
+        m = re.match(r"transformer_blocks\.(\d+)\.(attn\.to_out\.0|ff\.net\.0\.proj|ff\.net\.2)\.weight$", k)
+        if m:  # DWD adapters train the last blocks in full
+            w = get(k)
+            if m.group(2) == "ff.net.0.proj":
+                value, gate = np.split(w, 2, axis=0)
+                w = np.concatenate([gate, value], axis=0)
+            overrides[f"blocks.{m.group(1)}.{LORA_TARGETS[m.group(2)]}.weight"] = w
             continue
         if k in OVERRIDES:
             overrides[OVERRIDES[k]] = get(k)

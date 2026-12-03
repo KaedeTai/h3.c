@@ -2049,6 +2049,40 @@ h3_result *h3_generate(h3_ctx *ctx, const char *prompt,
     free(audio);
     audio = NULL;
     if (progress.cancelled) goto cleanup;
+    if (getenv("H3_DWD_DUMP") && *getenv("H3_DWD_DUMP")) {
+        /* pi-H3 DWD: the pixels come from the adapter's DWD head (tools/pih3_dwd.py), so the video VAE is skipped
+         * and only the soundtrack is written: PREFIX.pcm, channel-major F32, and PREFIX.audio.json. */
+        char pcm_path[4096];
+        snprintf(pcm_path, sizeof(pcm_path), "%s.pcm", getenv("H3_DWD_DUMP"));
+        FILE *pcm = fopen(pcm_path, "wb");
+        size_t pcm_count = (size_t)waveform.channels * (size_t)waveform.samples;
+        int pcm_ok = pcm && fwrite(waveform.pcm, sizeof(float), pcm_count, pcm) == pcm_count;
+        if (pcm) fclose(pcm);
+        snprintf(pcm_path, sizeof(pcm_path), "%s.audio.json", getenv("H3_DWD_DUMP"));
+        FILE *meta = pcm_ok ? fopen(pcm_path, "w") : NULL;
+        if (meta) {
+            fprintf(meta, "{\"channels\": %d, \"samples\": %d, \"sample_rate\": %d, "
+                    "\"width\": %d, \"height\": %d, \"fps\": %d}\n",
+                    waveform.channels, waveform.samples, waveform.sample_rate,
+                    params->width, params->height, H3_FPS);
+            fclose(meta);
+        }
+        if (!pcm_ok || !meta) {
+            h3_set_error(ctx, "cannot write the DWD soundtrack %s", pcm_path);
+            goto cleanup;
+        }
+        result = calloc(1, sizeof(*result));
+        if (!result) {
+            h3_set_error(ctx, "out of memory creating generation result");
+            goto cleanup;
+        }
+        result->width = params->width;
+        result->height = params->height;
+        result->fps = H3_FPS;
+        result->sample_rate = waveform.sample_rate;
+        result->seed = params->seed;
+        goto cleanup;
+    }
     if (!preview_decoder && ctx->cache_enabled) {
         h3_progress_emit(&progress, "video VAE load", 0, 36);
         preview_decoder = h3_acquire_video_decoder(
