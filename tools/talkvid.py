@@ -27,6 +27,11 @@ FPS = 24
 os.environ["PATH"] = "/opt/homebrew/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
 
 
+def stage(name):
+    """One line per pipeline step on stderr, for front ends (the QwenTTS app) to show progress."""
+    print(f"h3talk: stage {name}", file=sys.stderr, flush=True)
+
+
 def sh(cmd, **kw):
     r = subprocess.run(cmd, capture_output=True, text=True, **kw)
     if r.returncode:
@@ -156,6 +161,7 @@ def main():
     out = os.path.abspath(os.path.expanduser(a.output or os.path.join(wd, "talk.mp4")))
     image = os.path.abspath(os.path.expanduser(a.image))
     # 1. voice
+    stage("voice")
     if a.text:
         voice = os.path.join(wd, "voice_tts.wav"); tts(a.text, a.voice, voice, a.speed)
     else:
@@ -186,6 +192,7 @@ def main():
         make_crop(os.path.expanduser(a.last), [int(x) for x in lb.split(",")], width, height,
                   os.path.join(wd, "ref_last.png"))
     # 3. render
+    stage("render")
     for f in os.listdir(wd):
         if f.startswith("take_s") and f.endswith(".mp4"): os.remove(os.path.join(wd, f))
     log = sh(f2 + ["run", "--seeds", str(a.seed), "--engine", a.engine, "--no-resident"])
@@ -197,6 +204,7 @@ def main():
     st = json.load(open(os.path.join(wd, "flat2v.json")))
     fitted = st["voice_fitted"] if os.path.isabs(st["voice_fitted"]) else os.path.join(wd, os.path.basename(st["voice_fitted"]))
     # 4. exact voice back on, optional refine
+    stage("refine" if a.refine else "mux")
     if a.refine:
         refine(take, fitted, st["prompt"], out, width, height, a.seed)
     else:
@@ -205,6 +213,7 @@ def main():
            "voice_seconds": round(secs, 2), "face_detected": found, "crop": box, "workdir": wd,
            "render_s": round(t_render, 1), "total_s": round(time.time() - t0, 1)}
     if not a.no_grade:
+        stage("grade")
         try:
             res["grade"] = grade(out, os.path.join(wd, "ref_first.png"), fitted, frames)
         except Exception as e:
