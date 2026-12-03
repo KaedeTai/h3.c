@@ -2017,6 +2017,11 @@ h3_result *h3_generate(h3_ctx *ctx, const char *prompt,
         }
         goto cleanup;
     }
+    if (getenv("H3_DWD_DUMP") && *getenv("H3_DWD_DUMP") &&
+        !h3_dit_dump_dwd(dit, getenv("H3_DWD_DUMP"), detail, sizeof(detail))) {
+        h3_set_error(ctx, "%s", detail);
+        goto cleanup;
+    }
     if (getenv("H3_DUMP_LATENT") && *getenv("H3_DUMP_LATENT")) {
         /* Debug: the denoised latents, raw F32, for run-to-run diffs. */
         char dump_path[1024];

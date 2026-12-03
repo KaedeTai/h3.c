@@ -154,6 +154,10 @@ int h3_dit_denoise_euler_preview(
 int h3_dit_reuse_schedule(int steps, int reuse_interval, uint8_t *selected,
                           size_t selected_count);
 
+/* pi-H3 DWD: after denoising, write the last forward's final hidden states of the generated video rows
+ * to PREFIX.hidden (BF16) and their geometry and time to PREFIX.json. */
+int h3_dit_dump_dwd(h3_dit *dit, const char *prefix, char *error,
+                    size_t error_size);
 int h3_dit_get_gpu_stats(const h3_dit *dit, h3_gpu_stats *stats);
 
 /* Exact row-order conversions, public internally so they can be pinned by

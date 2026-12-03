@@ -2846,6 +2846,12 @@ static int dump_dwd_features(h3_dit *dit, const char *prefix, char *error,
     return 1;
 }
 
+int h3_dit_dump_dwd(h3_dit *dit, const char *prefix, char *error,
+                     size_t error_size) {
+    if (!dit || !prefix || !*prefix) return 1;
+    return dump_dwd_features(dit, prefix, error, error_size);
+}
+
 static int denoise_euler_gpu(h3_dit *dit, float *video_latent,
                              float *audio_latent, int reuse_interval,
                              h3_dit_progress progress, void *progress_opaque,
@@ -3004,8 +3010,6 @@ static int denoise_euler_gpu(h3_dit *dit, float *video_latent,
                      dit->audio_input, audio_offset, audio_rows, audio_count);
     if (!ok && (!error || !*error))
         fail(error, error_size, "cannot read GPU Euler latents");
-    if (ok && getenv("H3_DWD_DUMP") && *getenv("H3_DWD_DUMP"))
-        ok = dump_dwd_features(dit, getenv("H3_DWD_DUMP"), error, error_size);
     if (ok) ok = h3_dit_unpatchify_video(
                      video_rows, VIDEO_CHANNELS, dit->latent_t, dit->latent_h,
                      dit->latent_w, video_latent, h3_dit_video_elements(dit)) &&
