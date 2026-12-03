@@ -26,6 +26,7 @@ struct h3_dit_schedule {
     uint32_t time_rows;
     uint32_t time_dim;
     int two_time;
+    int table_time;
     uint32_t *video_rows;
     uint32_t *audio_rows;
     uint32_t *visual_condition_rows;
@@ -440,6 +441,56 @@ cleanup:
     return result;
 }
 
+/* Pruned H3 (Comfy-Org/MiniMax-H3 *_pruned_*, the base pi-H3 adapters are trained on) replaces the
+ * time embedder with `adaln_t_table` [N, rank]: row t of the embedding is the table lerped at t * (N - 1),
+ * already activated, and every AdaLN projection is rank wide. */
+static h3_gpu_tensor *table_embeddings(const h3_weight_store *weights,
+                                       h3_gpu *gpu, uint32_t rows,
+                                       uint32_t time_dim, uint64_t entries,
+                                       const float *times, char *error,
+                                       size_t error_size) {
+    uint64_t shape[] = {entries, time_dim};
+    float *table = host_f32(weights, gpu, "adaln_t_table", 2, shape,
+                            error, error_size);
+    if (!table) return NULL;
+    uint16_t *values = malloc((size_t)rows * time_dim * sizeof(*values));
+    h3_gpu_tensor *result = NULL;
+    if (!values) {
+        fail(error, error_size, "out of memory computing table time embeddings");
+        goto cleanup;
+    }
+    uint64_t steps = entries - 1;
+    for (uint32_t row = 0; row < rows; row++) {
+        float t = times[row];
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        float position = t * (float)steps;
+        uint64_t lower = (uint64_t)floorf(position);
+        if (lower > steps - 1) lower = steps - 1;
+        float weight = position - (float)lower;
+        for (uint32_t column = 0; column < time_dim; column++) {
+            float a = table[lower * time_dim + column];
+            float b = table[(lower + 1) * time_dim + column];
+            values[(size_t)row * time_dim + column] =
+                f32_to_bf16(a + weight * (b - a));
+        }
+    }
+    result = h3_gpu_tensor_from_bf16(gpu, values, (size_t)rows * time_dim);
+    if (!result)
+        fail(error, error_size, "cannot upload table time embeddings: %s",
+             h3_gpu_error(gpu));
+    if (getenv("H3_PROFILE")) {
+        fprintf(stderr, "h3: pruned table AdaLN (rank %u), %u rows:", time_dim, rows);
+        for (uint32_t row = 0; row < rows; row++)
+            fprintf(stderr, " %.5f", times[row]);
+        fputc('\n', stderr);
+    }
+cleanup:
+    free(table);
+    free(values);
+    return result;
+}
+
 h3_dit_schedule *h3_dit_schedule_precompute(
     const h3_weight_store *weights, h3_gpu *gpu,
     const h3_sigma_schedule *sigmas, int visual_condition,
@@ -458,22 +509,41 @@ h3_dit_schedule *h3_dit_schedule_precompute(
         return NULL;
     }
     schedule->gpu = gpu;
-    const h3_st_tensor *time_out = h3_weight_find(
-        weights, "time_embedder.proj_out.weight", NULL);
-    if (!time_out || time_out->ndim != 2 || !time_out->shape[0] ||
-        time_out->shape[0] > TIME_HIDDEN) {
-        fail(error, error_size, "missing or invalid time_embedder.proj_out.weight");
-        h3_dit_schedule_free(schedule);
-        return NULL;
+    const h3_st_tensor *time_table = h3_weight_find(
+        weights, "adaln_t_table", NULL);
+    uint64_t table_entries = 0;
+    if (time_table) {
+        if (time_table->ndim != 2 || time_table->shape[0] < 2 ||
+            !time_table->shape[1] || time_table->shape[1] > TIME_HIDDEN) {
+            fail(error, error_size, "invalid adaln_t_table");
+            h3_dit_schedule_free(schedule);
+            return NULL;
+        }
+        schedule->table_time = 1;
+        table_entries = time_table->shape[0];
+        schedule->time_dim = (uint32_t)time_table->shape[1];
+    } else {
+        const h3_st_tensor *time_out = h3_weight_find(
+            weights, "time_embedder.proj_out.weight", NULL);
+        if (!time_out || time_out->ndim != 2 || !time_out->shape[0] ||
+            time_out->shape[0] > TIME_HIDDEN) {
+            fail(error, error_size, "missing or invalid time_embedder.proj_out.weight");
+            h3_dit_schedule_free(schedule);
+            return NULL;
+        }
+        schedule->time_dim = (uint32_t)time_out->shape[0];
     }
-    schedule->time_dim = (uint32_t)time_out->shape[0];
     schedule->two_time = h3_weight_find(
         weights, "endpoint_time_embedder.proj_in.weight", NULL) != NULL;
     float *times = NULL, *ends = NULL, *features = NULL;
     h3_gpu_tensor *time = NULL;
     if (!prepare_rows(schedule, sigmas, visual_condition, audio_condition,
                       &times, &ends, error, error_size)) goto failed;
-    if (schedule->two_time) {
+    if (schedule->table_time) {
+        time = table_embeddings(weights, gpu, schedule->time_rows,
+                                schedule->time_dim, table_entries, times,
+                                error, error_size);
+    } else if (schedule->two_time) {
         time = two_time_embeddings(weights, gpu, schedule->time_rows,
                                    schedule->time_dim, times, ends,
                                    error, error_size);
