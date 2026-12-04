@@ -49,10 +49,11 @@ def frame_count(p):
                    "stream=nb_read_frames", "-of", "csv=p=0", p]).strip())
 
 
-def tts(text, voice, out, speed=None):
-    body = {"text": text, "backend": "qwen3", "voice": voice}
+def tts(text, voice, out, speed=None, route="qwen3"):
+    body = {"text": text, "voice": voice}
+    if route == "qwen3": body["backend"] = "qwen3"
     if speed: body["speed"] = speed
-    req = urllib.request.Request(SIDECAR + "/tts/qwen3", data=json.dumps(body, ensure_ascii=False).encode(),
+    req = urllib.request.Request(SIDECAR + ("/tts/qwen3" if route == "qwen3" else "/tts"), data=json.dumps(body, ensure_ascii=False).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
         audio = urllib.request.urlopen(req, timeout=1800).read()
@@ -133,6 +134,58 @@ def grade(path, ref, voice, frames):
     return {k: round(m[k], 4) for k in ("aperture", "head", "anchor0", "audio_r")} | {"verdict": v}
 
 
+def ig_version(path):
+    """Instagram cut: keep the top 85.9% (FLAT2V can burn captions into the bottom band), 4:5, 1080x1350, light
+    temporal grain so it does not look like a clean render. Same recipe the persona SOP settled on (D mode)."""
+    w, h = (int(x) for x in sh(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries",
+                                "stream=width,height", "-of", "csv=p=0", path]).strip().split(","))
+    cw, ch = int(w * 0.9167) // 2 * 2, int(h * 0.859) // 2 * 2
+    dst = path[:-4] + "_ig.mp4"
+    sh(["ffmpeg", "-y", "-v", "error", "-i", path, "-vf",
+        f"crop={cw}:{ch}:{(w - cw) // 2}:0,scale=1080:1350:flags=lanczos,noise=c0s=4:allf=t",
+        "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", dst])
+    return dst
+
+
+OCCAMY = ("https://omlx.cto.tw/v1/chat/completions", "hihi", "occamy-1.0-abliterated-mtp-mlx-4bit-zhTW")
+REVIEW_Q = ("這是同一支影片每1/3秒截的畫面。1)任何一格有沒有文字或字幕？2)每一格都是同一個人嗎？"
+            "3)有沒有哪一格嘴巴被手或物品遮住？4)有沒有眼鏡？5)表情是什麼情緒？簡短逐項回答。")
+
+
+def review(path, base=None):
+    """Frame grid every 1/3 s, occamy's read of it, and what ASR hears -- for a human to pick a take."""
+    import base64, glob, tempfile
+    from PIL import Image
+    d = tempfile.mkdtemp()
+    sh(["ffmpeg", "-v", "error", "-i", path, "-vf", "fps=3,scale=200:-1", d + "/%03d.jpg"])
+    ims = [Image.open(f) for f in sorted(glob.glob(d + "/*.jpg"))]
+    iw, ih = ims[0].size; c = 8
+    S = Image.new("RGB", (iw * c, ih * ((len(ims) + c - 1) // c)))
+    for k, im in enumerate(ims): S.paste(im, ((k % c) * iw, (k // c) * ih))
+    grid = (base or path)[:-4] + "_grid.jpg"; S.save(grid, quality=85)
+    shutil.rmtree(d, ignore_errors=True)
+    out = {"grid": grid}
+    try:
+        b = base64.b64encode(open(grid, "rb").read()).decode()
+        body = {"model": OCCAMY[2], "max_tokens": 400, "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b}}, {"type": "text", "text": REVIEW_Q}]}]}
+        req = urllib.request.Request(OCCAMY[0], json.dumps(body).encode(),
+                                     {"Content-Type": "application/json", "Authorization": "Bearer " + OCCAMY[1]})
+        out["occamy"] = json.load(urllib.request.urlopen(req, timeout=300))["choices"][0]["message"]["content"]
+    except Exception as e:
+        out["occamy"] = f"(occamy failed: {e})"
+    try:
+        wav = path[:-4] + "_asr.wav"
+        sh(["ffmpeg", "-y", "-v", "error", "-i", path, "-ar", "16000", "-ac", "1", wav])
+        r = subprocess.run(["curl", "-s", "-m", "120", SIDECAR + "/transcribe", "-F", f"audio=@{wav}", "-F", "language=zh"],
+                           capture_output=True, text=True)
+        out["asr"] = json.loads(r.stdout).get("text", "")
+        os.remove(wav)
+    except Exception as e:
+        out["asr"] = f"(asr failed: {e})"
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-i", "--image", required=True, help="face picture (the character reference)")
@@ -150,6 +203,15 @@ def main():
     ap.add_argument("--engine", default="auto", choices=("auto", "pi2", "pi4", "turbo"))
     ap.add_argument("--refine", action="store_true", help="SoL-Refiner to 2x the canvas (+~60 s)")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--seeds", type=int, nargs="+", help="several takes (one per seed) from one setup; outputs NAME_sSEED.mp4")
+    ap.add_argument("--tts-route", default="qwen3", choices=("qwen3", "tts"),
+                    help="sidecar endpoint for -t: /tts/qwen3 (default) or /tts (the sidecar's own router)")
+    ap.add_argument("--ig", action="store_true",
+                    help="also write NAME_ig.mp4 for Instagram: drop the bottom band where FLAT2V can burn captions, "
+                         "4:5 1080x1350, light grain (only for takes that pass the grade)")
+    ap.add_argument("--review", action="store_true",
+                    help="frame grid every 1/3 s + occamy (captions / same person / mouth covered / glasses / mood) + ASR")
+    ap.add_argument("--log", help="append one JSON record per take to this jsonl (status 待人工挑選)")
     ap.add_argument("-o", "--output", help="output mp4 (default: WORKDIR/talk.mp4)")
     ap.add_argument("--workdir", help="default ~/h3.c/outputs/talk/<time>")
     ap.add_argument("--no-grade", action="store_true")
@@ -165,7 +227,7 @@ def main():
     # 1. voice
     stage("voice")
     if a.text:
-        voice = os.path.join(wd, "voice_tts.wav"); tts(a.text, a.voice, voice, a.speed)
+        voice = os.path.join(wd, "voice_tts.wav"); tts(a.text, a.voice, voice, a.speed, a.tts_route)
     else:
         voice = os.path.join(wd, "voice_in.wav")
         sh(["ffmpeg", "-y", "-v", "error", "-i", os.path.expanduser(a.audio), "-ac", "1", "-ar", "24000", voice])
@@ -193,35 +255,74 @@ def main():
         from flat2v import make_crop
         make_crop(os.path.expanduser(a.last), [int(x) for x in lb.split(",")], width, height,
                   os.path.join(wd, "ref_last.png"))
-    # 3. render
-    stage("render")
-    for f in os.listdir(wd):
-        if f.startswith("take_s") and f.endswith(".mp4"): os.remove(os.path.join(wd, f))
-    log = sh(f2 + ["run", "--seeds", str(a.seed), "--engine", a.engine, "--no-resident"])
-    takes = [f for f in os.listdir(wd) if f.startswith(f"take_s{a.seed}") and f.endswith(".mp4")]
-    if not takes: raise SystemExit("h3talk: no take produced\n" + log[-800:])
-    take = os.path.join(wd, takes[0])
-    engine = "turbo" if takes[0] == f"take_s{a.seed}.mp4" else takes[0].rsplit("_", 1)[1][:-4]
-    t_render = time.time() - t0
+    # 3. render, one take per seed
+    seeds = a.seeds or [a.seed]
     st = json.load(open(os.path.join(wd, "flat2v.json")))
     fitted = st["voice_fitted"] if os.path.isabs(st["voice_fitted"]) else os.path.join(wd, os.path.basename(st["voice_fitted"]))
-    # 4. exact voice back on, optional refine
-    stage("refine" if a.refine else "mux")
-    if a.refine:
-        refine(take, fitted, st["prompt"], out, width, height, a.seed)
-    else:
-        mux(take, fitted, out, frames)
-    res = {"path": out, "engine": engine, "refined": a.refine, "frames": frames, "seconds_of_video": round(frames / FPS, 2),
-           "voice_seconds": round(secs, 2), "face_detected": found, "crop": box, "workdir": wd,
-           "render_s": round(t_render, 1), "total_s": round(time.time() - t0, 1)}
-    if not a.no_grade:
-        stage("grade")
+    stem = out[:-4] if out.endswith(".mp4") else out
+    mem = ""
+    try:
+        mem = sh(["memory_pressure"]).strip().splitlines()[-1]
+    except SystemExit:
+        pass
+    takes_out = []
+    for seed in seeds:
+        t1 = time.time()
+        dst = out if len(seeds) == 1 else f"{stem}_s{seed}.mp4"
+        stage("render")
+        for f in os.listdir(wd):
+            if f.startswith(f"take_s{seed}") and f.endswith(".mp4"): os.remove(os.path.join(wd, f))
         try:
-            res["grade"] = grade(out, os.path.join(wd, "ref_first.png"), fitted, frames)
-        except Exception as e:
-            res["grade"] = {"error": str(e)[:200]}
-    print(json.dumps(res, ensure_ascii=False))
-
+            log = sh(f2 + ["run", "--seeds", str(seed), "--engine", a.engine, "--no-resident"])
+        except SystemExit as e:
+            if len(seeds) == 1: raise
+            takes_out.append({"seed": seed, "error": str(e)}); continue
+        takes = [f for f in os.listdir(wd) if f.startswith(f"take_s{seed}") and f.endswith(".mp4")]
+        if not takes: raise SystemExit("h3talk: no take produced\n" + log[-800:])
+        take = os.path.join(wd, takes[0])
+        engine = "turbo" if takes[0] == f"take_s{seed}.mp4" else takes[0].rsplit("_", 1)[1][:-4]
+        t_render = time.time() - t1
+        # 4. exact voice back on, optional refine
+        stage("refine" if a.refine else "mux")
+        if a.refine:
+            refine(take, fitted, st["prompt"], dst, width, height, seed)
+        else:
+            mux(take, fitted, dst, frames)
+        res = {"path": dst, "seed": seed, "engine": engine, "refined": a.refine, "frames": frames,
+               "seconds_of_video": round(frames / FPS, 2), "voice_seconds": round(secs, 2), "face_detected": found,
+               "crop": box, "workdir": wd, "render_s": round(t_render, 1)}
+        passed = True
+        if not a.no_grade:
+            stage("grade")
+            try:
+                res["grade"] = grade(dst, os.path.join(wd, "ref_first.png"), fitted, frames)
+                passed = res["grade"]["aperture"] >= 0.088 and res["grade"]["head"] >= 2.5
+            except Exception as e:
+                res["grade"] = {"error": str(e)[:200]}
+            res["pass_grade"] = passed
+        if a.ig and passed:
+            stage("ig")
+            res["ig"] = ig_version(dst)
+        if a.review:
+            stage("review")
+            res.update(review(res.get("ig") or dst, base=dst))
+        res["total_s"] = round(time.time() - t1, 1)
+        if a.log:
+            rec = {"date": time.strftime("%Y-%m-%d %H:%M"), "name": os.path.basename(stem), "photo": image, "crop": box,
+                   "line": line, "voice": a.voice or os.path.basename(a.audio or ""), "direction": a.direction,
+                   "method": f"h3talk {engine}" + (" refine" if a.refine else "") + (" ig" if a.ig else ""),
+                   "mem": mem, **res, "status": "待人工挑選"}
+            with open(os.path.expanduser(a.log), "a") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        takes_out.append(res)
+        if len(seeds) > 1:
+            print(json.dumps(res, ensure_ascii=False), flush=True)
+    if len(seeds) == 1:
+        takes_out[0]["total_s"] = round(time.time() - t0, 1)
+        print(json.dumps(takes_out[0], ensure_ascii=False))
+    else:
+        print(json.dumps({"takes": takes_out, "passed": [t["path"] for t in takes_out if t.get("pass_grade")],
+                          "total_s": round(time.time() - t0, 1)}, ensure_ascii=False))
 
 if __name__ == "__main__":
     main()
