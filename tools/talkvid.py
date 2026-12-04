@@ -147,7 +147,10 @@ def ig_version(path):
     return dst
 
 
-OCCAMY = ("https://omlx.cto.tw/v1/chat/completions", "hihi", "occamy-1.0-abliterated-mtp-mlx-4bit-zhTW")
+# 2026-12-04: review moved from occamy (omlx.cto.tw) to Qwen4-35B-A3B zhTW on the M5 oMLX -- same answers on the
+# caption / mouth-covered / logo / phone checks, 5-10x faster. The output key stays "occamy" for existing logs.
+OCCAMY = (os.environ.get("TALK_REVIEW_URL", "http://127.0.0.1:8000/v1/chat/completions"), "hihi",
+          os.environ.get("TALK_REVIEW_MODEL", "Qwen4-35B-A3B-Uncensored-oQ4e-mtp-zhTW"))
 REVIEW_Q = ("這是同一支影片每1/3秒截的畫面。1)任何一格有沒有文字或字幕？2)每一格都是同一個人嗎？"
             "3)有沒有哪一格嘴巴被手或物品遮住？4)有沒有眼鏡？5)表情是什麼情緒？簡短逐項回答。")
 
@@ -167,7 +170,7 @@ def review(path, base=None):
     out = {"grid": grid}
     try:
         b = base64.b64encode(open(grid, "rb").read()).decode()
-        body = {"model": OCCAMY[2], "max_tokens": 400, "messages": [{"role": "user", "content": [
+        body = {"model": OCCAMY[2], "max_tokens": 400, "chat_template_kwargs": {"enable_thinking": False}, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b}}, {"type": "text", "text": REVIEW_Q}]}]}
         req = urllib.request.Request(OCCAMY[0], json.dumps(body).encode(),
                                      {"Content-Type": "application/json", "Authorization": "Bearer " + OCCAMY[1]})
