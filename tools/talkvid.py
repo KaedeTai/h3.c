@@ -151,6 +151,7 @@ def ig_version(path):
 # caption / mouth-covered / logo / phone checks, 5-10x faster. The output key stays "occamy" for existing logs.
 OCCAMY = (os.environ.get("TALK_REVIEW_URL", "http://127.0.0.1:8000/v1/chat/completions"), "hihi",
           os.environ.get("TALK_REVIEW_MODEL", "Qwen4-35B-A3B-Uncensored-oQ4e-mtp-zhTW"))
+REVIEW_FALLBACK = ("https://omlx.cto.tw/v1/chat/completions", "hihi", "occamy-1.0-abliterated-mtp-mlx-4bit-zhTW")
 REVIEW_Q = ("這是同一支影片每1/3秒截的畫面。1)任何一格有沒有文字或字幕？2)每一格都是同一個人嗎？"
             "3)有沒有哪一格嘴巴被手或物品遮住？4)有沒有眼鏡？5)表情是什麼情緒？簡短逐項回答。")
 
@@ -172,11 +173,20 @@ def review(path, base=None):
         b = base64.b64encode(open(grid, "rb").read()).decode()
         body = {"model": OCCAMY[2], "max_tokens": 400, "chat_template_kwargs": {"enable_thinking": False}, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b}}, {"type": "text", "text": REVIEW_Q}]}]}
-        req = urllib.request.Request(OCCAMY[0], json.dumps(body).encode(),
-                                     {"Content-Type": "application/json", "Authorization": "Bearer " + OCCAMY[1]})
-        out["occamy"] = json.load(urllib.request.urlopen(req, timeout=300))["choices"][0]["message"]["content"]
+        last = None
+        for url, key, model in (OCCAMY, REVIEW_FALLBACK):   # Qwen4 unreachable -> only the M3 occamy, never the M5 copy
+            try:
+                req = urllib.request.Request(url, json.dumps(dict(body, model=model)).encode(),
+                                             {"Content-Type": "application/json", "Authorization": "Bearer " + key})
+                out["occamy"] = json.load(urllib.request.urlopen(req, timeout=300))["choices"][0]["message"]["content"]
+                out["review_model"] = model
+                break
+            except Exception as e:
+                last = e
+        else:
+            out["occamy"] = f"(review failed: {last})"
     except Exception as e:
-        out["occamy"] = f"(occamy failed: {e})"
+        out["occamy"] = f"(review failed: {e})"
     try:
         wav = path[:-4] + "_asr.wav"
         sh(["ffmpeg", "-y", "-v", "error", "-i", path, "-ar", "16000", "-ac", "1", wav])
