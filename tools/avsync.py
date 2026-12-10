@@ -110,11 +110,20 @@ def measure(mp4):
 
 
 def delay_audio(src, dst, lag_frames):
-    """Voice later by lag; the last frame is cloned so the picture still covers the whole voice."""
-    ms = int(round(lag_frames / FPS * 1000)); pad = int(np.ceil(lag_frames))
+    """Voice later by lag. The take normally ends in silence (the voice is padded up to a legal frame count), so the
+    shift is absorbed by that tail and the picture keeps its length; only if the voice would run past the last frame
+    is the last frame cloned -- a frozen tail stops the rain, so it is the last resort, and as short as possible."""
+    ms = int(round(lag_frames / FPS * 1000))
+    n = int(subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                            "stream=nb_read_frames", "-of", "csv=p=0", src], capture_output=True, text=True).stdout.strip())
+    env = voice_env(src, n)
+    voiced = np.nonzero(env > 0.05 * env.max())[0]
+    last = int(voiced[-1]) if len(voiced) else 0
+    pad = max(0, int(np.ceil(last + 1 + lag_frames + 1 - n)))
+    vf = f"[0:v]tpad=stop_mode=clone:stop={pad}[v];" if pad else "[0:v]null[v];"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src, "-filter_complex",
-                    f"[0:v]tpad=stop_mode=clone:stop={pad}[v];[0:a]adelay={ms}:all=1,apad[a]",
-                    "-map", "[v]", "-map", "[a]", "-shortest", "-c:v", "libx264", "-crf", "14",
+                    vf + f"[0:a]adelay={ms}:all=1,apad,atrim=0:{(n + pad) / FPS:.6f}[a]",
+                    "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "14",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "1", dst], check=True)
 
 
