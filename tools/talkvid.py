@@ -16,6 +16,8 @@ Pipeline (each step is the measured choice, see FLAT2V.md and outputs/pih3/):
   6. --refine: SoL-Refiner (h3refine) at 2x. It keeps 8n+1 frames and cuts the audio with them, so the take is padded
      by cloning its last frame, refined, trimmed back and re-muxed; mouth correlation with the draft 0.93-0.97
   7. grade: take_report aperture / head / audio (and a verdict)
+  1b. lead: 0.3 s of silence before the voice (--lead). Frame 0 is the pinned still with the mouth shut; a voice that
+     starts at frame 0 left the whole take late (11.5 s line, 3 seeds: global lag 6/6/10 -> 2/1/3 frames with the lead)
   8. sync: the mouth can trail the voice by 1-10 frames (per seed, and again after refine); tools/avsync.py finds
      the face that talks, measures the lag and delays the voice by it (--no-sync to skip)
 
@@ -231,6 +233,7 @@ def main():
     ap.add_argument("--workdir", help="default ~/h3.c/outputs/talk/<time>")
     ap.add_argument("--no-grade", action="store_true")
     ap.add_argument("--no-sync", action="store_true", help="keep the voice where it is (no mouth-lag measurement)")
+    ap.add_argument("--lead", type=float, default=0.3, help="seconds of silence before the voice: frame 0 is the shut-mouth still, a voice at frame 0 makes the whole take run late (0 to turn off)")
     a = ap.parse_args()
     if a.text and not a.voice:
         raise SystemExit("h3talk: -t needs -v VOICE (a registered QwenTTS voice)")
@@ -247,6 +250,12 @@ def main():
     else:
         voice = os.path.join(wd, "voice_in.wav")
         sh(["ffmpeg", "-y", "-v", "error", "-i", os.path.expanduser(a.audio), "-ac", "1", "-ar", "24000", voice])
+    if a.lead > 0:
+        # frame 0 is the pinned still with the mouth shut: a voice that starts at frame 0 cannot be met on time
+        led = voice[:-4] + "_lead.wav"
+        sh(["ffmpeg", "-y", "-v", "error", "-i", voice, "-af", f"adelay={int(round(a.lead * 1000))}:all=1",
+            "-ac", "1", "-ar", "24000", led])
+        voice = led
     secs = duration(voice)
     frames = legal_frames_up(secs)
     # 2. state via flat2v

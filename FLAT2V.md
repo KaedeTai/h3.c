@@ -1399,3 +1399,19 @@ So h3talk now measures every take after mux/refine and delays the voice by the m
 last frame cloned to keep the tail): `tools/avsync.py`, step 8 of h3talk, `--no-sync` to skip. The face that talks
 is the one whose lip aperture moves most, so a silent second person is ignored. It only corrects when the best lag
 is ≥ 1 frame, r ≥ 0.25 and at least 0.04 better than leaving it alone; after correction the measured lag is 0 ± 0.3.
+
+**Follow-up: a lead-in of silence fixes most of it.** The 11.5 s line (「大師，AI 連續劇開拍啦！…」), same photo,
+576×768, pi2, seeds 1/2/3, with and without 0.3 s of silence put before the voice:
+
+| | s1 | s2 | s3 |
+|---|---|---|---|
+| voice at frame 0 — global lag | 6 | 6 | 10 |
+| 0.3 s lead — global lag | **2** | **1** | **3** |
+| voice at frame 0 — per 2 s window | +7 +9 +12 +11 +5 +5 +5 +6 +5 +4 | +7 +10 +11 +11 +6 +6 +4 +9 +6 −2 | +2 +9 +11 +11 +6 +12 +6 +9 +7 +7 |
+| 0.3 s lead — per 2 s window | +2 +1 +7 +7 +3 +3 +2 +2 +6 +3 | +2 0 +12 +10 0 +12 0 +1 +3 0 | +3 −8 +12 +12 +4 +4 −1 +2 +6 +3 |
+
+So the late start was not only the first word: a take that cannot open its mouth on time stays behind for the whole
+clip. With room to open it, most windows sit at 0-3 frames. What is left are the windows around pauses
+(2-4 s here, after 「開拍啦！」), where the model keeps talking through the silence. The 3.2 s line with a pause
+right after its first word showed the same thing at 0.4 s lead. h3talk now puts 0.3 s before every voice
+(`--lead`, 0 to turn off) and still runs avsync on top.
