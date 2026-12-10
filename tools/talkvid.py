@@ -16,6 +16,8 @@ Pipeline (each step is the measured choice, see FLAT2V.md and outputs/pih3/):
   6. --refine: SoL-Refiner (h3refine) at 2x. It keeps 8n+1 frames and cuts the audio with them, so the take is padded
      by cloning its last frame, refined, trimmed back and re-muxed; mouth correlation with the draft 0.93-0.97
   7. grade: take_report aperture / head / audio (and a verdict)
+  8. sync: the mouth can trail the voice by 1-10 frames (per seed, and again after refine); tools/avsync.py finds
+     the face that talks, measures the lag and delays the voice by it (--no-sync to skip)
 
 Prints one JSON line at the end (path, engine, seconds, metrics) for tools that call it.
 """
@@ -228,6 +230,7 @@ def main():
     ap.add_argument("-o", "--output", help="output mp4 (default: WORKDIR/talk.mp4)")
     ap.add_argument("--workdir", help="default ~/h3.c/outputs/talk/<time>")
     ap.add_argument("--no-grade", action="store_true")
+    ap.add_argument("--no-sync", action="store_true", help="keep the voice where it is (no mouth-lag measurement)")
     a = ap.parse_args()
     if a.text and not a.voice:
         raise SystemExit("h3talk: -t needs -v VOICE (a registered QwenTTS voice)")
@@ -313,6 +316,16 @@ def main():
             except Exception as e:
                 res["grade"] = {"error": str(e)[:200]}
             res["pass_grade"] = passed
+        if not a.no_sync:
+            # the generated mouth can trail the anchored voice by 1-10 frames, different per seed and again after
+            # refine; measure the speaking face on this take and delay the voice to match (tools/avsync.py)
+            stage("sync")
+            try:
+                sys.path.insert(0, os.path.join(H3, "tools"))
+                import avsync
+                res["sync"] = avsync.fix(dst)
+            except Exception as e:
+                res["sync"] = {"error": str(e)[:200]}
         if a.ig and passed:
             stage("ig")
             res["ig"] = ig_version(dst)

@@ -1367,3 +1367,35 @@ TypeSafe 的 Jev 是「System One Model」：給 state 加具型問題，一次�
 `ocr_worker.py` 現在同時持有讀字的 jina 和做決定的 Ornith，兩個都按需載入、
 閒置各自釋放。`score_takes.py --noul` 是預設判定；OCR 仍然只在**判決之後**
 負責說出燒進去的是什麼字。
+
+## The mouth can trail the voice — measured, then corrected per take (2026-12-10)
+
+The soundtrack is not the problem. On 72 takes the audio h3 decodes from the anchored latent cross-correlates with
+`voice_fitted.wav` at **0 ms** offset (r 0.99), so remuxing the exact voice changes nothing about timing. The lag
+is in the picture: the generated mouth runs behind the voice by a different amount per take.
+
+Same photo (two people, 576×768 whole picture), same voice 「幹！我他媽的也太帥了！」, seeds 1/2/3, lag in frames
+at 24 fps (positive = mouth after voice), `tools/avsync.py` on the raw take:
+
+| setup | s1 | s2 | s3 |
+|---|---|---|---|
+| pi2 (h3talk auto) | 4 | 6 | 5 |
+| pi4 | 4 | 6 | 6 |
+| turbo | 2 | 4 | 2 |
+| pi2, head crop of the speaker only (384×512) | 9 | 8 | (unreliable) |
+| pi2, 400 ms of silence before the voice | in sync on the first word, then the model fills the pause and starts the second phrase 12 frames early | | |
+
+What this says:
+- The pi-H3 adapter path lags more than turbo (pi2 ≈ pi4 ≈ 5, turbo ≈ 3); the step count is not it.
+  The September turbo takes on the Wang poster (head crop, both ends pinned, voice starting a frame late) sit at 0.
+- The second face in frame is not it: cropping to the speaker alone made it worse, not better.
+- A voice that starts at frame 0 cannot be met — frame 0 is the pinned still with the mouth closed — and the first
+  word peaks 4-5 frames late. A lead-in of silence fixes that word but not the take, because the model does not
+  respect pauses: it talks through them.
+- On an 11.5 s take the lag holds for the whole clip but wobbles window to window (+4..+12 frames per 2 s window), so
+  it is a loose coupling, not a fixed delay. One global shift fixes most of it; nothing fixes all of it.
+
+So h3talk now measures every take after mux/refine and delays the voice by the measured lag (sub-frame, `adelay`,
+last frame cloned to keep the tail): `tools/avsync.py`, step 8 of h3talk, `--no-sync` to skip. The face that talks
+is the one whose lip aperture moves most, so a silent second person is ignored. It only corrects when the best lag
+is ≥ 1 frame, r ≥ 0.25 and at least 0.04 better than leaving it alone; after correction the measured lag is 0 ± 0.3.
