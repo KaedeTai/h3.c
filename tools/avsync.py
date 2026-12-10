@@ -15,7 +15,9 @@ the one talking, so a silent second person in frame is ignored.
 
 Lag: aperture vs the voice's RMS per video frame, z-scored, best Pearson r over -12..+15 frames with a parabolic
 sub-frame peak. Positive = mouth after voice. Only corrected when it is clearly better than leaving it alone:
-lag >= 1 frame, r_best >= 0.25 and r_best - r(0) >= 0.04 -- otherwise the take is left untouched.
+lag >= 1 frame, r_best >= 0.25 and r_best - r(0) >= 0.04 -- otherwise the take is left untouched. A correction is
+kept only if the corrected take then measures within 2 frames of 0 or at least halves the lag (a one-word
+clip once went 9 -> 15; a 14-frame take went to 6.5 and is kept).
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile, wave
 import numpy as np
@@ -29,6 +31,7 @@ from mediapipe.tasks.python import vision as mp_vision
 FPS = 24.0
 LO, HI = -12, 15
 MIN_R, MIN_GAIN = 0.25, 0.04
+MAX_AFTER = 2.0   # frames: a correction is undone unless it lands within this, or at least halves the lag
 
 
 def _mesh(n):
@@ -121,9 +124,14 @@ def fix(src, dst=None):
     if rep["fix"]:
         tmp = (dst or src) + ".sync.mp4"
         delay_audio(src, tmp, rep["lag"])
-        os.replace(tmp, dst or src)
-        after = measure(dst or src)
+        after = measure(tmp)
         rep["after"] = {"lag": after["lag"], "r": after["r"]}
+        # short clips (a word or two) can fool the measurement: keep the shift only if the result reads in sync
+        if abs(after["lag"]) <= MAX_AFTER or abs(after["lag"]) < 0.5 * abs(rep["lag"]):
+            os.replace(tmp, dst or src)
+        else:
+            os.remove(tmp); rep["fix"] = False; rep["reverted"] = True
+            if dst and dst != src: shutil.copyfile(src, dst)
     elif dst and dst != src:
         shutil.copyfile(src, dst)
     return rep

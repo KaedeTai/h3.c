@@ -1415,3 +1415,20 @@ clip. With room to open it, most windows sit at 0-3 frames. What is left are the
 (2-4 s here, after 「開拍啦！」), where the model keeps talking through the silence. The 3.2 s line with a pause
 right after its first word showed the same thing at 0.4 s lead. h3talk now puts 0.3 s before every voice
 (`--lead`, 0 to turn off) and still runs avsync on top.
+
+**Five more lines (2026-12-11).** Same photo and canvas, Win哥's cloned voice, seeds 1/2, raw global lag in frames
+without and with the 0.3 s lead (the voice's own first audible frame in brackets):
+
+| line | lead 0 | lead 0.3 s |
+|---|---|---|
+| L1 continuous, no pause, 4.7 s (1) | −2 / +4 | −2 / 0 |
+| L2 short phrases and a question, 4.3 s (0) | +8 / +12 | +6 (r 0.13, a weak take) / +1 |
+| L3 one word 「帥！」, 0.9 s padded to 2.3 s (0) | +15 / +9 | −1 / 0 |
+| L4 soft start 「嗯……」, 6.7 s (3) | +14 / +6 | +2 / +1 |
+| L5 fast, excited, 5.2 s (2) | +2 / +2 | +1 / +1 |
+
+The lead helps on every line and matters most where the voice starts hard at frame 0 or with a single word; a
+voice that already starts a couple of frames in (L5) was nearly in sync anyway. A soft 「嗯」 three frames in (L4)
+was not enough room. avsync after the lead lands every corrected take at 0 ± 0.1. One correction on L3 without the
+lead read 9 → 15 after the shift (a one-word clip is too short to measure), so avsync now undoes a shift unless the
+result is within 2 frames of 0 or at least halves the lag.
