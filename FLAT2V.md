@@ -1449,3 +1449,18 @@ Win哥「幹！我他媽的也太帥了！」576x768, 90 frames, seeds 1/2/3:
 
 SoL-Refiner still runs on the Mac (~60 s), so end-to-end with `--refine` is ~118 s on both; moving the refiner
 to the GX10 is phase 2.
+
+### Phase 2 on the GX10 — SoL-Refiner and FastH3 (2026-12-17)
+
+- **SoL-Refiner on the GX10 works but stays off** (`gx10/solref_server.py`, `gx10/flex_na.py`, opt-in with
+  `H3_REFINE=gx10`). NVlabs' Diffusers pipeline, DiT Linear weights FP8 (weight-only, per-row scale) = 20 GiB
+  resident, Gemma text features cached per prompt. NATTEN has no aarch64/cu130 wheel and its Flex backend
+  recompiles per decoder tile and falls back to dense attention (OOM); diffusers' own flex path builds its
+  BlockMask with `create_block_mask`, which is O(N^2) and never finishes on the last stage (97x192x192,
+  kernel 11^3). `flex_na.py` builds the BlockMask from window geometry (O(blocks)), matches NATTEN to 0.25%.
+  Result for 90 frames -> 1152x1536: **154 s warm, peak 72 GiB** (VAE 2 s, DiT 19 s, decoder ~131 s);
+  1024 px decoder tiles OOM. The M5's MLX refiner (custom NA kernel on the neural accelerators) is faster,
+  so the default stays: render on the GX10, refine on the M5.
+- **FastH3 v2 not tried**: its published GB10 figure is 84 s at 480p, pi-H3 2-step here is 26 s at 576x768.
+- Memory plan on the GX10: Basalt `--mmap-experts --vram-reserve-mib 61440` (19.7 GiB, all experts on the GPU,
+  no duplicate RAM copy), ComfyUI `--disable-cuda-malloc` so `/free` really returns memory.

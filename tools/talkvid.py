@@ -26,6 +26,7 @@ Prints one JSON line at the end (path, engine, seconds, metrics) for tools that 
 import argparse, json, math, os, shutil, subprocess, sys, time, urllib.request
 H3 = os.path.expanduser("~/h3.c")
 PY = os.path.expanduser("~/.venv/bin/python")
+SOLREF = os.environ.get("H3_SOLREF", "http://100.71.210.79:8190")
 SIDECAR = os.environ.get("KAEDECODE_ASR_URL", "http://127.0.0.1:8870").rstrip("/")
 FPS = 24
 os.environ["PATH"] = "/opt/homebrew/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
@@ -101,14 +102,22 @@ def face_box(path, width, height):
     return bx, by, bw, bh, len(faces) > 0
 
 
-def refine(take, voice, prompt, out, width, height, seed):
+def refine(take, voice, prompt, out, width, height, seed, remote=False):
     F = frame_count(take)
     P = F if (F - 1) % 8 == 0 else F + (8 - (F - 1) % 8)
     pad = out + ".pad.mp4"; raw = out + ".raw.mp4"
     sh(["ffmpeg", "-y", "-v", "error", "-i", take, "-vf", f"tpad=stop_mode=clone:stop={P - F}", "-af", "apad",
         "-t", f"{P / FPS:.6f}", "-c:v", "libx264", "-crf", "10", "-c:a", "aac", pad])
-    sh([os.path.expanduser("~/bin/h3refine"), "-i", pad, "-p", prompt, "-o", raw,
-        "--width", str(width * 2), "--height", str(height * 2), "--seed", str(seed)])
+    if remote:
+        # SoL-Refiner on the GX10 (gx10/solref_server.py): same pad -> refine -> mux, the DiT runs there
+        import urllib.parse, urllib.request
+        q = urllib.parse.urlencode({"width": width * 2, "height": height * 2, "seed": seed, "prompt": prompt})
+        req = urllib.request.Request(f"{SOLREF}/refine?{q}", open(pad, "rb").read(), {"Content-Type": "video/mp4"})
+        with open(raw, "wb") as f:
+            f.write(urllib.request.urlopen(req, timeout=1800).read())
+    else:
+        sh([os.path.expanduser("~/bin/h3refine"), "-i", pad, "-p", prompt, "-o", raw,
+            "--width", str(width * 2), "--height", str(height * 2), "--seed", str(seed)])
     mux(raw, voice, out, F)
     for p in (pad, raw): os.remove(p)
 
@@ -320,7 +329,7 @@ def main():
         # 4. exact voice back on, optional refine
         stage("refine" if a.refine else "mux")
         if a.refine:
-            refine(take, fitted, st["prompt"], dst, width, height, seed)
+            refine(take, fitted, st["prompt"], dst, width, height, seed, remote=os.environ.get("H3_REFINE") == "gx10")
         else:
             mux(take, fitted, dst, frames)
         res = {"path": dst, "seed": seed, "engine": engine, "refined": a.refine, "frames": frames,
