@@ -218,6 +218,9 @@ def main():
     ap.add_argument("--crop", help="x,y,w,h box in the picture (3:4); default: around the detected face")
     ap.add_argument("--size", default="384x512", help="canvas WxH (3:4 head crop; 384x512 is the floor)")
     ap.add_argument("--engine", default="auto", choices=("auto", "pi2", "pi4", "turbo"))
+    ap.add_argument("--backend", default="mac", choices=("mac", "comfy"),
+                    help="mac: h3.c on this Mac; comfy: ComfyUI on the GX10 (tools/comfy_flat2v.py, H3_COMFY host), pi-H3 + audio lock")
+    ap.add_argument("--speaker", default="The speaker", help="comfy backend: who says the line in the prompt")
     ap.add_argument("--refine", action="store_true", help="SoL-Refiner to 2x the canvas (+~60 s)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--seeds", type=int, nargs="+", help="several takes (one per seed) from one setup; outputs NAME_sSEED.mp4")
@@ -298,7 +301,14 @@ def main():
         for f in os.listdir(wd):
             if f.startswith(f"take_s{seed}") and f.endswith(".mp4"): os.remove(os.path.join(wd, f))
         try:
-            log = sh(f2 + ["run", "--seeds", str(seed), "--engine", a.engine, "--no-resident"])
+            if a.backend == "comfy":
+                cmd = [PY, os.path.join(H3, "tools/comfy_flat2v.py"), "-i", os.path.join(wd, "ref_first.png"),
+                       "-a", fitted, "--line", line or "", "--direction", a.direction or "", "--speaker", a.speaker,
+                       "--size", f"{width}x{height}", "--frames", str(frames), "--seed", str(seed),
+                       "--steps", "4" if a.engine == "pi4" else "2", "-o", os.path.join(wd, f"take_s{seed}_comfy.mp4")]
+                log = sh(cmd)
+            else:
+                log = sh(f2 + ["run", "--seeds", str(seed), "--engine", a.engine, "--no-resident"])
         except SystemExit as e:
             if len(seeds) == 1: raise
             takes_out.append({"seed": seed, "error": str(e)}); continue

@@ -1432,3 +1432,20 @@ voice that already starts a couple of frames in (L5) was nearly in sync anyway. 
 was not enough room. avsync after the lead lands every corrected take at 0 ± 0.1. One correction on L3 without the
 lead read 9 → 15 after the shift (a one-word clip is too short to measure), so avsync now undoes a shift unless the
 result is within 2 frames of 0 or at least halves the lag.
+
+## GX10 (GB10) backend — 2026-12-17
+
+`h3talk --backend comfy` renders on the GX10's ComfyUI (`tools/comfy_flat2v.py`, host `H3_COMFY`, default
+`http://100.71.210.79:8188`): FL2VA pruned NVFP4 (MATLOWAI) + pi-H3 1.5 2-step adapter + Sol-Attn (tau 1.0) +
+`H3AudioDriveAuto` lock_source (source voice frozen in the AV latent). Setup: `gx10/setup_comfy_h3.sh`.
+
+Win哥「幹！我他媽的也太帥了！」576x768, 90 frames, seeds 1/2/3:
+
+| | M5 h3.c pi2 | GX10 comfy pi2 |
+|---|---|---|
+| render (warm) | 40.9 s | 26–30 s (cold first run 74 s) |
+| mouth lag (avsync) | 1–5 frames before fix | -1 to 0 frames, r 0.46–0.67 (no fix needed) |
+| Qwen4 review | — | 9 / 8.6 / 8.6 |
+
+SoL-Refiner still runs on the Mac (~60 s), so end-to-end with `--refine` is ~118 s on both; moving the refiner
+to the GX10 is phase 2.
